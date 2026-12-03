@@ -1,0 +1,36 @@
+name: Go CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - run: go test ./...
+      - run: go vet ./...
+      - run: go test -race ./agility ./migrate
+        if: runner.os == 'Linux'
+      - run: go build ./cmd/pqagility
+      - run: go run ./cmd/pqagility scan ./examples
+      - run: go run ./examples/rollout

@@ -1,0 +1,60 @@
+name: Draft CLI release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-${{ github.ref }}
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Package the CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            name=pqagility
+            if [[ "$os" == windows ]]; then name=pqagility.exe; fi
+            package=$(mktemp -d)
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o "$package/$name" ./cmd/pqagility
+            cp README.md DEPLOYMENT.md "$package/"
+            tar -czf "dist/pqagility-$os-$arch.tar.gz" -C "$package" "$name" README.md DEPLOYMENT.md
+          done
+          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Expected a version tag such as v0.1.0-alpha.1" >&2
+            exit 1
+          fi
+          options=(--draft --verify-tag --generate-notes)
+          if [[ "$RELEASE_TAG" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" "${options[@]}" dist/*

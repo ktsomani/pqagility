@@ -1,0 +1,4 @@
+{
+  "write_key": "pqc-1",
+  "read_keys": ["classic-1", "hybrid-1", "pqc-1"]
+}
