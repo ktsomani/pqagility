@@ -103,7 +103,11 @@ func run(args []string, output io.Writer) error {
 		if err != nil {
 			return err
 		}
-		replacement, err := analyzer.RewriteOAEP(path, source, *context)
+		siblings, err := readSiblings(path)
+		if err != nil {
+			return err
+		}
+		replacement, err := analyzer.RewriteOAEPInPackage(path, source, *context, siblings)
 		if err != nil {
 			return err
 		}
@@ -112,6 +116,29 @@ func run(args []string, output io.Writer) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func readSiblings(path string) ([]migrate.SourceFile, error) {
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var siblings []migrate.SourceFile
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || filepath.Ext(name) != ".go" ||
+			name == filepath.Base(path) || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			continue
+		}
+		sibling := filepath.Join(dir, name)
+		source, err := readSource(sibling)
+		if err != nil {
+			return nil, err
+		}
+		siblings = append(siblings, migrate.SourceFile{Path: sibling, Source: source})
+	}
+	return siblings, nil
 }
 
 func readSource(path string) ([]byte, error) {

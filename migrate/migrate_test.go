@@ -51,6 +51,15 @@ func Sign(key *ec.PrivateKey, digest []byte) {
   ec := local{}
   ec.SignASN1()
 }
+
+func TestScanErrorsWhenCryptoTypesAreUnavailable(t *testing.T) {
+	analyzer := &Analyzer{importer: standardImporter{}}
+	source := []byte("package example\nimport \"crypto/rsa\"\nvar _ = rsa.EncryptOAEP\n")
+	findings, err := analyzer.Scan("crypto.go", source)
+	if findings != nil || err == nil || !strings.Contains(err.Error(), "GOROOT") {
+		t.Fatalf("expected an actionable toolchain error, got %v, %v", findings, err)
+	}
+}
 `
 	findings, err := NewAnalyzer().Scan("crypto.go", []byte(source))
 	if err != nil || len(findings) != 1 || findings[0].Symbol != "crypto/ecdsa.SignASN1" || findings[0].Operation != "signature" {

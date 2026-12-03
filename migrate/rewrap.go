@@ -2,7 +2,9 @@ package migrate
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
+	"fmt"
 
 	"github.com/ktsomani/pqagility/agility"
 )
@@ -33,6 +35,8 @@ type RecordStore interface {
 	CompareAndSwap(ctx context.Context, id, revision string, format RecordFormat, ciphertext []byte) (bool, error)
 }
 
+// EnvelopeClient supplies the destination writer and reader. OpenContext
+// returns an owned plaintext buffer that the migration worker can erase.
 type EnvelopeClient interface {
 	SealContext(ctx context.Context, plaintext, associatedData []byte) ([]byte, error)
 	OpenContext(ctx context.Context, ciphertext, associatedData []byte) ([]byte, error)
@@ -42,8 +46,9 @@ type EnvelopeClient interface {
 // OAEP label. It returns an owned plaintext buffer that Rewrap erases.
 type LegacyOpener func(ctx context.Context, ciphertext []byte) ([]byte, error)
 
-// Rewrap migrates one record. Already migrated records are authenticated before
-// returning unchanged. Conflicts can be retried from the latest record.
+// Rewrap migrates one record. The client must open the destination envelope
+// before it can replace the legacy ciphertext. Already migrated records are
+// authenticated before returning unchanged. Conflicts can be retried.
 func Rewrap(ctx context.Context, store RecordStore, client EnvelopeClient, openLegacy LegacyOpener, id string) (changed bool, err error) {
 	if store == nil || client == nil || id == "" {
 		return false, errors.New("record store, envelope client, and record identity are required")
@@ -81,6 +86,14 @@ func Rewrap(ctx context.Context, store RecordStore, client EnvelopeClient, openL
 	replacement, err := client.SealContext(ctx, plaintext, record.AssociatedData)
 	if err != nil {
 		return false, err
+	}
+	verified, err := client.OpenContext(ctx, replacement, record.AssociatedData)
+	defer clear(verified)
+	if err != nil {
+		return false, fmt.Errorf("verify replacement envelope: %w", err)
+	}
+	if subtle.ConstantTimeCompare(plaintext, verified) != 1 {
+		return false, errors.New("replacement envelope did not recover the original plaintext")
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err

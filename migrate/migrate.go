@@ -33,16 +33,22 @@ type Analyzer struct {
 
 // NewAnalyzer caches imported Go package types across files.
 func NewAnalyzer() *Analyzer {
-	return &Analyzer{importer: standardImporter{importer.ForCompiler(token.NewFileSet(), "source", nil)}}
+	return &Analyzer{importer: standardImporter{
+		root: runtime.GOROOT(), source: importer.ForCompiler(token.NewFileSet(), "source", nil),
+	}}
 }
 
 type standardImporter struct {
+	root   string
 	source types.Importer
 }
 
 func (i standardImporter) Import(path string) (*types.Package, error) {
+	if i.root == "" {
+		return nil, fmt.Errorf("Go toolchain sources are unavailable; set GOROOT to the output of go env GOROOT")
+	}
 	if fs.ValidPath(path) && path != "." && !strings.ContainsAny(path, "\\:") {
-		location := filepath.Join(runtime.GOROOT(), "src", filepath.FromSlash(path))
+		location := filepath.Join(i.root, "src", filepath.FromSlash(path))
 		if info, err := os.Stat(location); err == nil && info.IsDir() {
 			return i.source.Import(path)
 		}
@@ -65,7 +71,11 @@ func (a *Analyzer) Scan(path string, source []byte) ([]Finding, error) {
 		return nil, err
 	}
 	findings := []Finding{}
-	if !importsCrypto(file) {
+	hasCrypto, err := a.loadCryptoImports(file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if !hasCrypto {
 		return findings, nil
 	}
 	info, _ := a.check(fset, file)
@@ -85,15 +95,21 @@ func (a *Analyzer) Scan(path string, source []byte) ([]Finding, error) {
 	return findings, nil
 }
 
-func importsCrypto(file *ast.File) bool {
+func (a *Analyzer) loadCryptoImports(file *ast.File) (bool, error) {
+	found := false
 	for _, spec := range file.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
 		switch path {
 		case "crypto/rsa", "crypto/ecdsa":
-			return true
+			// Resolve the inventory's target packages even when unrelated
+			// imports or file-local type errors make the overall check partial.
+			if _, err := a.importer.Import(path); err != nil {
+				return false, fmt.Errorf("cannot resolve %s: %w", path, err)
+			}
+			found = true
 		}
 	}
-	return false
+	return found, nil
 }
 
 func function(info *types.Info, fun ast.Expr) (string, string) {
@@ -140,6 +156,18 @@ func classify(pkg, name string) (operation, guidance string) {
 // RewriteOAEP replaces a standalone pair of RSA-OAEP/SHA-256 wrappers. It
 // returns a proposed file for review and never modifies the input.
 func (a *Analyzer) RewriteOAEP(path string, source []byte, context string) ([]byte, error) {
+	return a.RewriteOAEPInPackage(path, source, context, nil)
+}
+
+// SourceFile holds a sibling's path and contents for package-aware rewriting.
+type SourceFile struct {
+	Path   string
+	Source []byte
+}
+
+// RewriteOAEPInPackage also considers declarations in the supplied sibling
+// files when choosing an import alias for the replacement.
+func (a *Analyzer) RewriteOAEPInPackage(path string, source []byte, context string, siblings []SourceFile) ([]byte, error) {
 	if context == "" || len(context) > 64<<10 {
 		return nil, fmt.Errorf("provide a stable, nonempty application context of at most 64 KiB")
 	}
@@ -179,6 +207,15 @@ func (a *Analyzer) RewriteOAEP(path string, source []byte, context string) ([]by
 	for _, fn := range calls {
 		names[fn.Name.Name] = true
 	}
+	for _, sibling := range siblings {
+		parsed, err := parser.ParseFile(fset, sibling.Path, sibling.Source, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("parse sibling source: %w", err)
+		}
+		if parsed.Name.Name == file.Name.Name {
+			addPackageNames(names, parsed)
+		}
+	}
 	alias := "agility"
 	for names[alias] {
 		alias += "_sdk"
@@ -193,6 +230,28 @@ func (a *Analyzer) RewriteOAEP(path string, source []byte, context string) ([]by
 			fn.Name, alias, method, context)
 	}
 	return format.Source([]byte(output))
+}
+
+func addPackageNames(names map[string]bool, file *ast.File) {
+	for _, declaration := range file.Decls {
+		switch decl := declaration.(type) {
+		case *ast.FuncDecl:
+			if decl.Recv == nil {
+				names[decl.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, item := range decl.Specs {
+				switch spec := item.(type) {
+				case *ast.TypeSpec:
+					names[spec.Name.Name] = true
+				case *ast.ValueSpec:
+					for _, name := range spec.Names {
+						names[name.Name] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 func oaepWrapper(info *types.Info, fn *ast.FuncDecl) string {

@@ -80,3 +80,38 @@ func TestLegacyRewrapRehearsal(t *testing.T) {
 		t.Fatal("envelope read failure fell back to legacy RSA", err)
 	}
 }
+
+type wrongPlaintextClient struct{ EnvelopeClient }
+
+func (wrongPlaintextClient) OpenContext(context.Context, []byte, []byte) ([]byte, error) {
+	return []byte("wrong plaintext"), nil
+}
+
+func TestRewrapPreservesLegacyWhenDestinationVerificationFails(t *testing.T) {
+	key, err := agility.GenerateKey("destination", agility.PostQuantum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := agility.New(agility.Policy{WriteKey: key.ID}, []agility.Key{key}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		client EnvelopeClient
+	}{
+		{"destination cannot open", writer},
+		{"destination returns different plaintext", wrongPlaintextClient{writer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initial := Record{"original", LegacyOAEP256, []byte("legacy ciphertext"), []byte("record-1")}
+			store := &testRecordStore{record: initial}
+			opener := func(context.Context, []byte) ([]byte, error) { return []byte("original plaintext"), nil }
+			changed, err := Rewrap(context.Background(), store, tc.client, opener, "record-1")
+			if changed || err == nil || store.saves != 0 || store.record.Format != LegacyOAEP256 ||
+				!bytes.Equal(store.record.Ciphertext, initial.Ciphertext) {
+				t.Fatalf("wrote an unverified replacement: changed=%v saves=%d err=%v", changed, store.saves, err)
+			}
+		})
+	}
+}

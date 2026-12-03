@@ -130,6 +130,22 @@ func TestPolicyRejectsInvalidRoutes(t *testing.T) {
 	}
 }
 
+func TestNewRejectsMismatchedWriteReadPair(t *testing.T) {
+	key, err := GenerateKey("current", PostQuantum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated, err := GenerateKey("unrelated", PostQuantum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Private = unrelated.Private
+	policy := Policy{WriteKey: key.ID, ReadKeys: []string{key.ID}}
+	if client, err := New(policy, []Key{key}, nil); err == nil || client != nil {
+		t.Fatal("accepted an unrelated public and private key under the same route")
+	}
+}
+
 func FuzzOpenEnvelope(f *testing.F) {
 	key, err := GenerateKey("fuzz-key", PostQuantum)
 	if err != nil {

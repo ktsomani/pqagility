@@ -6,7 +6,7 @@ This Go prototype inventories RSA and ECDSA calls, proposes a migration for pair
 
 GitHub Actions tests on Linux and Windows using Go 1.27. Pushing a version tag such as `v0.1.0-alpha.1` also creates a draft GitHub release after CI passes, with CLI archives for Linux, macOS, and Windows and SHA-256 checksums. Publishing the draft is a separate release step.
 
-Install from source with `go install github.com/ktsomani/pqagility/cmd/pqagility@latest`. A CLI downloaded from a release also needs a local Go toolchain for standard-library type information. Set `GOROOT` to the output of `go env GOROOT` before running a downloaded CLI.
+Install from source with `go install github.com/ktsomani/pqagility/cmd/pqagility@latest`. A CLI downloaded from a release also needs a local Go toolchain for standard-library type information. Set `GOROOT` to the output of `go env GOROOT` before running a downloaded CLI. The scanner reports an error if it cannot resolve an RSA or ECDSA import.
 
 ## Try it
 

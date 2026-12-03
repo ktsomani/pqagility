@@ -186,17 +186,8 @@ func (c *Controller) bind(ctx context.Context, document PolicyDocument) (*Client
 		}
 		client.read[ref.ID] = readRoute{suite: ref.Suite, open: open}
 	}
-	if client.seal != nil && client.read[client.writeID].open != nil {
-		aad := []byte("pqagility/policy-key-check/v1")
-		probe, err := client.SealContext(ctx, nil, aad)
-		if err != nil {
-			return nil, fmt.Errorf("write key %q failed the readiness check", client.writeID)
-		}
-		plaintext, err := client.OpenContext(ctx, probe, aad)
-		defer clear(plaintext)
-		if err != nil || len(plaintext) != 0 {
-			return nil, fmt.Errorf("could not verify the key pair for %q", client.writeID)
-		}
+	if err := client.verifyWriteReadPair(ctx); err != nil {
+		return nil, err
 	}
 	return client, nil
 }

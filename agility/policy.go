@@ -97,7 +97,27 @@ func New(policy Policy, keys []Key, extra map[string]Provider) (*Client, error) 
 	if c.seal == nil && len(c.read) == 0 {
 		return nil, errors.New("policy has no encryption or decryption routes")
 	}
+	if err := c.verifyWriteReadPair(context.Background()); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func (c *Client) verifyWriteReadPair(ctx context.Context) error {
+	if c.seal == nil || c.read[c.writeID].open == nil {
+		return nil
+	}
+	aad := []byte("pqagility/policy-key-check/v1")
+	probe, err := c.SealContext(ctx, nil, aad)
+	if err != nil {
+		return fmt.Errorf("write key %q failed the readiness check", c.writeID)
+	}
+	plaintext, err := c.OpenContext(ctx, probe, aad)
+	defer clear(plaintext)
+	if err != nil || len(plaintext) != 0 {
+		return fmt.Errorf("could not verify the key pair for %q", c.writeID)
+	}
+	return nil
 }
 
 func validToken(token string) bool {
