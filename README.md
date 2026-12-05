@@ -4,7 +4,7 @@ This Go prototype inventories RSA and ECDSA calls, proposes a migration for pair
 
 ## GitHub distribution
 
-The [invoice migration demo](https://github.com/ktsomani/pqagility/actions/workflows/invoice-demo.yml) runs on GitHub Actions. Open a completed run to see the scan findings, generated source, and test results for rotation, rollback, and backup restore. The demo uses a synthetic invoice, software fixture keys, and the experimental pqagility envelope.
+The [invoice migration demo](examples/invoice-demo/) shows the scan findings, generated source, and passing tests for rotation, rollback, and backup restore. The demo uses a synthetic invoice, software fixture keys, and the experimental pqagility envelope.
 
 GitHub Actions tests on Linux and Windows using Go 1.27. Pushing a version tag such as `v0.1.0-alpha.1` also creates a draft GitHub release after CI passes, with CLI archives for Linux, macOS, and Windows and SHA-256 checksums. Publishing the draft is a separate release step.
 
