@@ -1,0 +1,86 @@
+name: Invoice migration demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    name: Scan, rewrite, rotate, roll back, and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_PASSWORD: invoice-demo-password
+          POSTGRES_DB: invoice_demo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d invoice_demo"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      PGPASSWORD: invoice-demo-password
+      PQAGILITY_DEMO_DSN: host=127.0.0.1 port=5432 user=postgres dbname=invoice_demo sslmode=disable
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Scan the legacy RSA wrappers
+        run: |
+          go run ./cmd/pqagility scan ./examples/legacy/crypto.go > "$RUNNER_TEMP/invoice-scan.json"
+          cat "$RUNNER_TEMP/invoice-scan.json"
+          jq -e 'map(.symbol) | sort == ["crypto/rsa.DecryptOAEP", "crypto/rsa.EncryptOAEP"]' "$RUNNER_TEMP/invoice-scan.json"
+          {
+            echo '## Invoice migration rehearsal'
+            echo 'Synthetic invoice, public test keys, PostgreSQL, and pqagility’s experimental envelope.'
+            echo
+            echo '- ✅ Scan found both legacy RSA-OAEP call sites.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Generate the reviewable Go rewrite
+        run: |
+          target=examples/invoice-demo/generated/crypto.go
+          mkdir -p "$(dirname "$target")"
+          go run ./cmd/pqagility rewrite --context example.org/pqagility/demo/tenant-a/invoice-001 ./examples/legacy/crypto.go > "$target"
+          cat "$target"
+          {
+            echo
+            echo '<details><summary>Generated Go source</summary>'
+            echo
+            echo '~~~go'
+            cat "$target"
+            echo '~~~'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile the rewrite and test rollout
+        run: |
+          go -C examples/invoice-demo test -count=1 -v -run '^TestInvoiceRollout$' .
+          {
+            echo
+            echo '- ✅ Generated source compiled and served the migrated invoice over the demo HTTP handlers.'
+            echo '- ✅ The legacy record was rewrapped and verified before replacement.'
+            echo '- ✅ Reader-first rotation switched the write key and preserved reads.'
+            echo '- ✅ A higher signed generation rolled back writes and older policy replay was rejected.'
+            echo '- ✅ The old key was retired after the record moved to the new key.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore into a fresh PostgreSQL database
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -d invoice_demo -Fc -f /tmp/invoice.dump
+          docker exec "$PG_CONTAINER" createdb -U postgres invoice_restored
+          docker exec "$PG_CONTAINER" pg_restore -U postgres -d invoice_restored --exit-on-error /tmp/invoice.dump
+          PQAGILITY_DEMO_DSN='host=127.0.0.1 port=5432 user=postgres dbname=invoice_restored sslmode=disable' \
+            go -C examples/invoice-demo test -count=1 -v -run '^TestInvoiceRestore$' .
+          echo '- ✅ A fresh process read the restored invoice and enforced the restored policy checkpoint.' >> "$GITHUB_STEP_SUMMARY"
